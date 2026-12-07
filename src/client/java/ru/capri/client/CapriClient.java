@@ -69,7 +69,7 @@ public final class CapriClient implements ClientModInitializer {
 
         List<String> names = new ArrayList<>();
         for (PlayerListEntry entry : networkHandler.getListedPlayerListEntries()) {
-            names.add(entry.getProfile().getName());
+            names.add(entry.getProfile().name());
         }
         names.sort(String.CASE_INSENSITIVE_ORDER);
 
