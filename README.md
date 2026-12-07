@@ -14,8 +14,8 @@ This is not a generic bypass. A normal server without CapriLab does not register
 
 ## Versions
 
-- Minecraft Java Edition 1.21.11
-- Java 21
+- Minecraft Java Edition 1.21.11 (runtime Java 21)
+- Build JDK 25 (Loom 1.19.7 requirement; generated mod bytecode targets Java 21)
 - Fabric Loader 0.20.1
 - Fabric API 0.141.7+1.21.11
 - Yarn 1.21.11+build.3
@@ -24,7 +24,7 @@ This is not a generic bypass. A normal server without CapriLab does not register
 
 ## Build
 
-On Windows, install JDK 21 and Gradle 9.9.3, then run `build.bat`. On Linux/macOS, run `./build.sh`.
+On Windows, install JDK 25 and Gradle 9.9.3, then run `build.bat`. On Linux/macOS, run `./build.sh`.
 
 The remapped mod JAR is written to `build/libs/capri-lab-1.1.0.jar`.
 
