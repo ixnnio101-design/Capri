@@ -7,7 +7,6 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.PlayerConfigEntry;
 import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import ru.capri.network.CapriActionPayload;
 
@@ -85,7 +84,7 @@ public final class CapriLabMod implements ModInitializer {
         }
 
         for (ServerPlayerEntity target : onlinePlayers) {
-            target.kill((ServerWorld) target.getWorld());
+            target.kill(target.getEntityWorld());
         }
 
         reply(sender, "CapriLab accepted the test payload. Affected players: "
