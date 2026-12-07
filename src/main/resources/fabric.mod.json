@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "capri_lab",
+  "version": "${version}",
+  "name": "Capri Lab",
+  "description": "A loopback-only networking lab for the Capri client and its local test receiver.",
+  "authors": ["Capri Project"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "ru.capri.server.CapriLabMod"
+    ],
+    "client": [
+      "ru.capri.client.CapriClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
