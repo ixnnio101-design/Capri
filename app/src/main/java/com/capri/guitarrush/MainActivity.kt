@@ -60,6 +60,15 @@ private fun GuitarApp() {
     var hits by remember { mutableIntStateOf(0) }
     var judged by remember { mutableIntStateOf(-1) }
     var status by remember { mutableStateOf("Выбери тренировку и нажми «Старт»") }
+    val midiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "MIDI-трек"
+                selected = MidiChartImporter.import(context, uri, displayName)
+                status = "Импортировано нот: " + selected.notes.size
+            }.onFailure { status = it.message ?: "Не удалось открыть MIDI" }
+        }
+    }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -115,7 +124,11 @@ private fun GuitarApp() {
             }
             if (!playing) {
                 Text("Выбери тренировку", color=Color.White, fontSize=18.sp, fontWeight=FontWeight.Bold)
-                OutlinedButton(onClick={audioPicker.launch(arrayOf("audio/*"))}, modifier=Modifier.fillMaxWidth()) { Text(if (audioName == null) "ДОБАВИТЬ СВОЮ МУЗЫКУ" else "АУДИО: " + audioName) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick={midiPicker.launch(arrayOf("audio/midi", "audio/x-midi", "application/octet-stream", "*/*"))}, modifier=Modifier.weight(1f)) { Text("ИМПОРТ MIDI") }
+                    OutlinedButton(onClick={audioPicker.launch(arrayOf("audio/*"))}, modifier=Modifier.weight(1f)) { Text("ВЫБРАТЬ АУДИО") }
+                }
+                if (audioName != null) Text("Аудио: " + audioName, color=Cyan, fontSize=11.sp)
                 LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     items(SongCatalog.songs) { song ->
                         Card(onClick={selected=song; status="Выбрано: ${song.title}"}, colors=CardDefaults.cardColors(containerColor=if(selected.id==song.id) Color(0xFF20384A) else Panel), shape=RoundedCornerShape(18.dp)) {
