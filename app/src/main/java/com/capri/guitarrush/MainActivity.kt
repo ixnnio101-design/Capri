@@ -58,7 +58,8 @@ private fun GuitarApp() {
     var score by remember { mutableIntStateOf(0) }
     var combo by remember { mutableIntStateOf(0) }
     var hits by remember { mutableIntStateOf(0) }
-    var judged by remember { mutableIntStateOf(-1) }
+    var nextNote by remember { mutableIntStateOf(0) }
+    var sessionStartNs by remember { mutableLongStateOf(0L) }
     var status by remember { mutableStateOf("Выбери тренировку и нажми «Старт»") }
     val midiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -78,10 +79,11 @@ private fun GuitarApp() {
         }
     }
     fun begin() {
-        playing=true; elapsed=0f; score=0; combo=0; hits=0; judged=-1; pitch=null
+        playing=true; elapsed=0f; score=0; combo=0; hits=0; nextNote=0; pitch=null
         detector.start(scope)
         mediaPlayer?.release()
         mediaPlayer = audioUri?.let { runCatching { MediaPlayer.create(context, it)?.apply { start() } }.getOrNull() }
+        sessionStartNs = System.nanoTime()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) begin() else status="Нужен доступ к микрофону"
@@ -93,19 +95,25 @@ private fun GuitarApp() {
             while (isActive && playing) {
                 elapsed=mediaPlayer?.let { if (it.isPlaying || it.currentPosition > 0) it.currentPosition / 1000f else (System.nanoTime()-start)/1_000_000_000f } ?: (System.nanoTime()-start)/1_000_000_000f
                 pitch=detector.latestEstimate()
-                val beat=selected.notes.indices.firstOrNull { it != judged && abs(elapsed - (selected.notes[it].beat + 1f) * 60f / selected.bpm) <= 0.20f } ?: -1
-                if (beat>=0 && beat<selected.notes.size) {
-                    judged=beat
-                    val expected=selected.notes[beat]
-                    val heard=pitch
-                    if (heard!=null && abs(heard.midi-expected.midi)<=1 && heard.confidence >= 0.65) {
-                        score+=100; combo++; hits++; status="Точно · ${expected.name}"
-                    } else {
-                        combo=0
-                        status=if(heard==null) "Сыграй ноту ${expected.name}" else "Нужна ${expected.name} · услышано ${PitchDetector.noteName(heard.midi)}"
+                val expected = selected.notes.getOrNull(nextNote)
+                if (expected != null) {
+                    val targetSeconds = (expected.beat + 1f) * 60f / selected.bpm
+                    if (elapsed >= targetSeconds + 0.20f) {
+                        val targetNs = sessionStartNs + (targetSeconds * 1_000_000_000.0).toLong()
+                        val heard = detector.bestEstimate(targetNs - 200_000_000L, targetNs + 200_000_000L)
+                        if (heard != null && abs(heard.midi - expected.midi) <= 1 && heard.confidence >= 0.65) {
+                            score += 100; combo++; hits++; status = "Точно · ${expected.name}"
+                        } else {
+                            combo = 0
+                            status = if (heard == null) "Пропуск · нужна ${expected.name}" else "Нужна ${expected.name} · услышано ${PitchDetector.noteName(heard.midi)}"
+                        }
+                        nextNote++
                     }
                 }
-                if (elapsed>(selected.notes.size+2)*60f/selected.bpm || (mediaPlayer != null && !mediaPlayer!!.isPlaying && mediaPlayer!!.currentPosition >= mediaPlayer!!.duration - 100)) {
+                val lastNote = selected.notes.lastOrNull()
+                val chartFinished = lastNote == null || (nextNote >= selected.notes.size && elapsed > (lastNote.beat + 1f) * 60f / selected.bpm + 0.25f)
+                val audioFinished = mediaPlayer?.let { !it.isPlaying && it.currentPosition >= it.duration - 100 } == true
+                if ((mediaPlayer == null && chartFinished) || audioFinished) {
                     playing=false; detector.stop(); mediaPlayer?.release(); mediaPlayer=null
                     status="Готово · $hits из ${selected.notes.size} попаданий"
                 }

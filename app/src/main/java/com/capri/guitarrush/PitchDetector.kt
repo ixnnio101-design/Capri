@@ -17,6 +17,7 @@ class PitchDetector {
     private var recorder: AudioRecord? = null
     private var job: Job? = null
     private val latest = AtomicReference<PitchEstimate?>(null)
+    private val history = java.util.concurrent.ConcurrentLinkedDeque<PitchEstimate>()
 
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true) return
@@ -35,10 +36,19 @@ class PitchDetector {
                 val buffer = ShortArray(4096)
                 while (isActive) {
                     val count = audio.read(buffer, 0, buffer.size)
-                    if (count >= 2048) latest.set(detect(buffer, count, rate))
+                    if (count >= 2048) {
+                        val estimate = detect(buffer, count, rate)
+                        latest.set(estimate)
+                        if (estimate != null) {
+                            history.addLast(estimate)
+                            val cutoff = System.nanoTime() - 3_000_000_000L
+                            while (history.peekFirst()?.capturedAtNs?.let { it < cutoff } == true) history.pollFirst()
+                        }
+                    }
                 }
             } catch (_: SecurityException) {
                 latest.set(null)
+        history.clear()
             } finally {
                 runCatching { audio.stop() }
                 audio.release()
@@ -49,6 +59,9 @@ class PitchDetector {
 
     fun latestEstimate(): PitchEstimate? =
         latest.get()?.takeIf { System.nanoTime() - it.capturedAtNs < 350_000_000L }
+
+    fun bestEstimate(fromNs: Long, toNs: Long): PitchEstimate? =
+        history.asSequence().filter { it.capturedAtNs in fromNs..toNs }.maxByOrNull { it.confidence }
 
     fun stop() {
         job?.cancel()
