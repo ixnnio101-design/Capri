@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,6 +54,10 @@ private fun GuitarApp() {
     val detector = remember { PitchDetector() }
     var audioUri by remember { mutableStateOf<Uri?>(null) }
     var audioName by remember { mutableStateOf<String?>(null) }
+    var isPreview by remember { mutableStateOf(false) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var clipStart by remember { mutableFloatStateOf(0f) }
+    var clipLength by remember { mutableFloatStateOf(30f) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
     var importedSong by remember { mutableStateOf<PracticeSong?>(null) }
@@ -81,6 +86,9 @@ private fun GuitarApp() {
         if (uri != null) {
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             audioUri = uri
+            isPreview = false
+            clipStart = 0f
+            clipLength = 30f
             audioName = uri.lastPathSegment ?: "Аудиофайл"
             status = "Аудио выбрано. Оно будет воспроизводиться во время упражнения."
         }
@@ -89,7 +97,11 @@ private fun GuitarApp() {
         playing=true; elapsed=0f; score=0; combo=0; hits=0; nextNote=0; pitch=null
         detector.start(scope)
         mediaPlayer?.release()
-        mediaPlayer = audioUri?.let { runCatching { MediaPlayer.create(context, it)?.apply { start() } }.getOrNull() }
+        mediaPlayer = audioUri?.let { runCatching { MediaPlayer.create(context, it)?.apply {
+            if (isPreview && clipStart > 0f) seekTo((clipStart * 1000f).toInt())
+            if (android.os.Build.VERSION.SDK_INT >= 23) playbackParams = PlaybackParams().setSpeed(speed)
+            start()
+        } }.getOrNull() }
         if (audioUri != null && mediaPlayer == null) status = "Не удалось открыть аудио; упражнение продолжится без музыки."
         sessionStartNs = System.nanoTime()
     }
@@ -103,7 +115,7 @@ private fun GuitarApp() {
         if (playing) {
             val start=System.nanoTime()
             while (isActive && playing) {
-                elapsed=mediaPlayer?.let { if (it.isPlaying || it.currentPosition > 0) it.currentPosition / 1000f else (System.nanoTime()-start)/1_000_000_000f } ?: (System.nanoTime()-start)/1_000_000_000f
+                elapsed=mediaPlayer?.let { if (it.isPlaying || it.currentPosition > 0) (it.currentPosition / 1000f - if (isPreview) clipStart else 0f).coerceAtLeast(0f) else (System.nanoTime()-start)/1_000_000_000f } ?: (System.nanoTime()-start)/1_000_000_000f
                 pitch=detector.latestEstimate()
                 val expected = selected.notes.getOrNull(nextNote)
                 if (expected != null) {
@@ -127,7 +139,10 @@ private fun GuitarApp() {
                 }
                 val lastNote = selected.notes.lastOrNull()
                 val chartFinished = lastNote == null || (nextNote >= selected.notes.size && elapsed > (lastNote.beat + 1f) * 60f / selected.bpm + 0.25f)
-                val audioFinished = mediaPlayer?.let { !it.isPlaying && it.currentPosition >= it.duration - 100 } == true
+                val audioFinished = mediaPlayer?.let { player ->
+                    if (isPreview && player.currentPosition >= ((clipStart + clipLength) * 1000f).toInt()) true
+                    else !player.isPlaying && player.currentPosition >= player.duration - 100
+                } == true
                 if ((mediaPlayer == null && chartFinished) || audioFinished) {
                     playing=false; detector.stop(); mediaPlayer?.release(); mediaPlayer=null
                     status="Готово · $hits из ${selected.notes.size} попаданий"
@@ -147,21 +162,51 @@ private fun GuitarApp() {
             }
             if (!playing) {
                 Text("Выбери тренировку", color=Color.White, fontSize=18.sp, fontWeight=FontWeight.Bold)
+                MusicSearchPanel { track ->
+                    scope.launch {
+                        status = "Загружаю превью…"
+                        try {
+                            val file = withContext(Dispatchers.IO) { MusicSearch.downloadPreview(context, track) }
+                            audioUri = Uri.fromFile(file)
+                            audioName = "${track.title} — ${track.artist}"
+                            isPreview = true
+                            clipStart = 0f
+                            clipLength = 30f
+                            status = "Выбрано превью: ${track.title}"
+                        } catch (error: Exception) {
+                            status = error.message ?: "Не удалось загрузить превью"
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick={midiPicker.launch(arrayOf("audio/midi", "audio/x-midi", "application/octet-stream", "*/*"))}, modifier=Modifier.weight(1f)) { Text("ИМПОРТ MIDI") }
                     OutlinedButton(onClick={audioPicker.launch(arrayOf("audio/*"))}, modifier=Modifier.weight(1f)) { Text("ВЫБРАТЬ АУДИО") }
                 }
                 if (audioName != null) {
                     Text("Аудио: " + audioName, color=Cyan, fontSize=11.sp)
+                    Text("Скорость: ${(speed * 100).roundToInt()}%", color=Color(0xFFB7C2D4), fontSize=12.sp)
+                    Slider(value=speed, onValueChange={ speed=it }, valueRange=0.5f..1.25f, steps=14)
+                    if (isPreview) {
+                        Text("Фрагмент: ${clipStart.roundToInt()}–${(clipStart + clipLength).roundToInt()} сек. (превью до 30 сек.)", color=Color(0xFFB7C2D4), fontSize=12.sp)
+                        Slider(value=clipStart, onValueChange={ clipStart=it.coerceAtMost(30f-clipLength) }, valueRange=0f..25f, steps=24)
+                        Slider(value=clipLength, onValueChange={ clipLength=it.coerceIn(5f,30f-clipStart) }, valueRange=5f..30f, steps=24)
+                    }
                     OutlinedButton(onClick={
                         val sourceUri = audioUri
                         if (sourceUri != null && !analyzingAudio) scope.launch {
                             analyzingAudio = true
                             try {
                                 val chart = withContext(Dispatchers.IO) { AudioChartImporter.createChart(context, sourceUri, audioName ?: "Аудиотрек") }
-                                importedSong = chart
-                                selected = chart
-                                status = "Автодорожка создана: ${chart.notes.size} нот. Проверь точность на слух."
+                                val playableChart = if (isPreview) {
+                                    val from = clipStart
+                                    val until = clipStart + clipLength
+                                    chart.copy(notes = chart.notes.filter { it.beat + 1f >= from && it.beat + 1f <= until }
+                                        .map { it.copy(beat = it.beat - from) })
+                                } else chart
+                                require(playableChart.notes.isNotEmpty()) { "В выбранном фрагменте не удалось найти ноты. Попробуй другой момент." }
+                                importedSong = playableChart
+                                selected = playableChart
+                                status = "Автодорожка создана: ${playableChart.notes.size} нот. Проверь точность на слух."
                             } catch (error: Exception) {
                                 status = error.message ?: "Не удалось создать дорожку из аудио"
                             } finally {
