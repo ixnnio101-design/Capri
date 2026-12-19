@@ -46,7 +46,6 @@ private fun GuitarApp() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val detector = remember { PitchDetector() }
-    val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
     var playing by remember { mutableStateOf(false) }
     var elapsed by remember { mutableFloatStateOf(0f) }
