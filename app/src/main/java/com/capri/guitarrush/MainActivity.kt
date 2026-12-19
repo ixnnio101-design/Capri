@@ -90,6 +90,7 @@ private fun GuitarApp() {
         detector.start(scope)
         mediaPlayer?.release()
         mediaPlayer = audioUri?.let { runCatching { MediaPlayer.create(context, it)?.apply { start() } }.getOrNull() }
+        if (audioUri != null && mediaPlayer == null) status = "Не удалось открыть аудио; упражнение продолжится без музыки."
         sessionStartNs = System.nanoTime()
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
