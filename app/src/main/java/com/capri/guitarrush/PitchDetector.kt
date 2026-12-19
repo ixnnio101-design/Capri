@@ -106,29 +106,34 @@ class PitchDetector {
 
         val magnitudes = DoubleArray(n / 2)
         for (i in magnitudes.indices) magnitudes[i] = hypot(real[i], imaginary[i])
-        val candidates = mutableListOf<Pair<Int, Double>>()
+        val candidates = mutableListOf<Triple<Int, Double, Double>>()
         for (midi in 40..83) {
             val fundamental = 440.0 * 2.0.pow((midi - 69) / 12.0)
             var score = 0.0
+            var fundamentalPeak = 0.0
+            var maximumPartial = 0.0
             for (harmonic in 1..5) {
                 val bin = (fundamental * harmonic * n / sampleRate).roundToInt()
                 if (bin <= 1 || bin >= magnitudes.size - 1) continue
                 val peak = max(magnitudes[bin], max(magnitudes[bin - 1], magnitudes[bin + 1]))
-                score += peak / harmonic
+                if (harmonic == 1) fundamentalPeak = peak
+                maximumPartial = max(maximumPartial, peak)
+                score += peak / (harmonic * harmonic)
             }
-            candidates.add(midi to score)
+            val fundamentalRatio = if (maximumPartial > 0.0) fundamentalPeak / maximumPartial else 0.0
+            candidates.add(Triple(midi, score, fundamentalRatio))
         }
         val maximum = candidates.maxOfOrNull { it.second } ?: return emptyList()
         if (maximum <= 0.0) return emptyList()
 
-        val localPeaks = candidates.filter { (midi, score) ->
-            score >= maximum * 0.22 &&
+        val localPeaks = candidates.filter { (midi, score, fundamentalRatio) ->
+            score >= maximum * 0.22 && fundamentalRatio >= 0.15 &&
                 score >= (candidates.firstOrNull { it.first == midi - 1 }?.second ?: 0.0) &&
                 score >= (candidates.firstOrNull { it.first == midi + 1 }?.second ?: 0.0)
         }.sortedBy { it.first }
 
         val selected = mutableListOf<Pair<Int, Double>>()
-        for ((midi, score) in localPeaks) {
+        for ((midi, score, _) in localPeaks) {
             val hz = 440.0 * 2.0.pow((midi - 69) / 12.0)
             val isLikelyHarmonic = selected.any { (lowerMidi, _) ->
                 if (lowerMidi >= midi) false else {
