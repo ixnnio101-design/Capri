@@ -56,7 +56,7 @@ private fun GuitarApp() {
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
     var importedSong by remember { mutableStateOf<PracticeSong?>(null) }
-    var latencyOffsetMs by remember { mutableIntStateOf(0) }
+    var latencyOffsetMs by remember { mutableIntStateOf(context.getSharedPreferences("capri_settings", 0).getInt("mic_latency_ms", 0)) }
     var analyzingAudio by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var elapsed by remember { mutableFloatStateOf(0f) }
@@ -95,7 +95,9 @@ private fun GuitarApp() {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) begin() else status="Нужен доступ к микрофону"
     }
-    DisposableEffect(Unit) { onDispose { detector.stop(); mediaPlayer?.release() } }
+    val latestPlayer by rememberUpdatedState(mediaPlayer)
+    LaunchedEffect(latencyOffsetMs) { context.getSharedPreferences("capri_settings", 0).edit().putInt("mic_latency_ms", latencyOffsetMs).apply() }
+    DisposableEffect(Unit) { onDispose { detector.stop(); latestPlayer?.release() } }
     LaunchedEffect(playing) {
         if (playing) {
             val start=System.nanoTime()
