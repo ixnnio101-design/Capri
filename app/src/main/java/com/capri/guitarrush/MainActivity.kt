@@ -51,14 +51,6 @@ private fun GuitarApp() {
     var audioUri by remember { mutableStateOf<Uri?>(null) }
     var audioName by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
-    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            audioUri = uri
-            audioName = uri.lastPathSegment ?: "Аудиофайл"
-            status = "Аудио выбрано. Оно будет воспроизводиться во время упражнения."
-        }
-    }
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
     var playing by remember { mutableStateOf(false) }
     var elapsed by remember { mutableFloatStateOf(0f) }
@@ -68,6 +60,14 @@ private fun GuitarApp() {
     var hits by remember { mutableIntStateOf(0) }
     var judged by remember { mutableIntStateOf(-1) }
     var status by remember { mutableStateOf("Выбери тренировку и нажми «Старт»") }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            audioUri = uri
+            audioName = uri.lastPathSegment ?: "Аудиофайл"
+            status = "Аудио выбрано. Оно будет воспроизводиться во время упражнения."
+        }
+    }
     fun begin() {
         playing=true; elapsed=0f; score=0; combo=0; hits=0; judged=-1; pitch=null
         detector.start(scope)
@@ -83,6 +83,7 @@ private fun GuitarApp() {
             val start=System.nanoTime()
             while (isActive && playing) {
                 elapsed=mediaPlayer?.let { if (it.isPlaying || it.currentPosition > 0) it.currentPosition / 1000f else (System.nanoTime()-start)/1_000_000_000f } ?: (System.nanoTime()-start)/1_000_000_000f
+                pitch=detector.latestEstimate()
                 val beat=selected.notes.indices.firstOrNull { it != judged && abs(elapsed - (selected.notes[it].beat + 1f) * 60f / selected.bpm) <= 0.20f } ?: -1
                 if (beat>=0 && beat<selected.notes.size) {
                     judged=beat
