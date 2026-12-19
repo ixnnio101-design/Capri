@@ -100,14 +100,19 @@ private fun GuitarApp() {
                     val targetSeconds = (expected.beat + 1f) * 60f / selected.bpm
                     if (elapsed >= targetSeconds + 0.20f) {
                         val targetNs = sessionStartNs + (targetSeconds * 1_000_000_000.0).toLong()
-                        val heard = detector.bestEstimate(targetNs - 200_000_000L, targetNs + 200_000_000L)
-                        if (heard != null && abs(heard.midi - expected.midi) <= 1 && heard.confidence >= 0.65) {
-                            score += 100; combo++; hits++; status = "Точно · ${expected.name}"
+                        val chord = selected.notes.drop(nextNote).takeWhile { abs(it.beat - expected.beat) < 0.001f }
+                        val heard = detector.bestEstimates(targetNs - 200_000_000L, targetNs + 200_000_000L)
+                        val matched = chord.all { target -> heard.any { abs(it.midi - target.midi) <= 1 && it.confidence >= 0.22 } }
+                        if (matched) {
+                            score += 100 * chord.size; combo++; hits += chord.size
+                            status = if (chord.size > 1) "Аккорд распознан · ${chord.size} ноты" else "Точно · ${expected.name}"
                         } else {
                             combo = 0
-                            status = if (heard == null) "Пропуск · нужна ${expected.name}" else "Нужна ${expected.name} · услышано ${PitchDetector.noteName(heard.midi)}"
+                            val targetNames = chord.joinToString(" + ") { it.name }
+                            val heardNames = heard.joinToString(" + ") { PitchDetector.noteName(it.midi) }
+                            status = if (heard.isEmpty()) "Пропуск · нужна ${targetNames}" else "Нужна ${targetNames} · услышано ${heardNames}"
                         }
-                        nextNote++
+                        nextNote += chord.size
                     }
                 }
                 val lastNote = selected.notes.lastOrNull()

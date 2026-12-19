@@ -8,16 +8,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.*
 
 data class PitchEstimate(val frequency: Double, val midi: Int, val confidence: Double, val capturedAtNs: Long)
+data class PitchFrame(val notes: List<PitchEstimate>, val capturedAtNs: Long)
 
 class PitchDetector {
     private var recorder: AudioRecord? = null
     private var job: Job? = null
-    private val latest = AtomicReference<PitchEstimate?>(null)
-    private val history = java.util.concurrent.ConcurrentLinkedDeque<PitchEstimate>()
+    private val latest = AtomicReference<PitchFrame?>(null)
+    private val history = ConcurrentLinkedDeque<PitchFrame>()
 
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true) return
@@ -31,24 +33,35 @@ class PitchDetector {
         if (audio.state != AudioRecord.STATE_INITIALIZED) { audio.release(); return }
         recorder = audio
         job = scope.launch(Dispatchers.IO) {
+            val frame = ShortArray(4096)
+            val chunk = ShortArray(1024)
+            var filled = 0
             try {
                 audio.startRecording()
-                val buffer = ShortArray(4096)
                 while (isActive) {
-                    val count = audio.read(buffer, 0, buffer.size)
-                    if (count >= 2048) {
-                        val estimate = detect(buffer, count, rate)
-                        latest.set(estimate)
-                        if (estimate != null) {
-                            history.addLast(estimate)
-                            val cutoff = System.nanoTime() - 3_000_000_000L
-                            while (history.peekFirst()?.capturedAtNs?.let { it < cutoff } == true) history.pollFirst()
-                        }
+                    val count = audio.read(chunk, 0, chunk.size)
+                    if (count <= 0) continue
+                    if (count >= frame.size) {
+                        chunk.copyInto(frame, 0, count - frame.size, count)
+                        filled = frame.size
+                    } else {
+                        val shift = min(count, frame.size)
+                        frame.copyInto(frame, 0, shift, frame.size)
+                        chunk.copyInto(frame, frame.size - shift, 0, shift)
+                        filled = min(frame.size, filled + shift)
+                    }
+                    if (filled >= frame.size) {
+                        val timestamp = System.nanoTime()
+                        val notes = detectPolyphonic(frame, rate, timestamp)
+                        val result = PitchFrame(notes, timestamp)
+                        latest.set(result)
+                        if (notes.isNotEmpty()) history.addLast(result)
+                        val cutoff = timestamp - 3_000_000_000L
+                        while (history.peekFirst()?.capturedAtNs?.let { it < cutoff } == true) history.pollFirst()
                     }
                 }
             } catch (_: SecurityException) {
                 latest.set(null)
-        history.clear()
             } finally {
                 runCatching { audio.stop() }
                 audio.release()
@@ -57,11 +70,12 @@ class PitchDetector {
         }
     }
 
-    fun latestEstimate(): PitchEstimate? =
-        latest.get()?.takeIf { System.nanoTime() - it.capturedAtNs < 350_000_000L }
-
-    fun bestEstimate(fromNs: Long, toNs: Long): PitchEstimate? =
-        history.asSequence().filter { it.capturedAtNs in fromNs..toNs }.maxByOrNull { it.confidence }
+    fun latestEstimate(): PitchEstimate? = latest.get()?.notes?.maxByOrNull { it.confidence }
+    fun bestEstimates(fromNs: Long, toNs: Long): List<PitchEstimate> =
+        history.asSequence()
+            .filter { it.capturedAtNs in fromNs..toNs }
+            .maxByOrNull { frame -> frame.notes.sumOf { it.confidence } }
+            ?.notes ?: emptyList()
 
     fun stop() {
         job?.cancel()
@@ -69,62 +83,109 @@ class PitchDetector {
         runCatching { recorder?.stop() }
         recorder = null
         latest.set(null)
+        history.clear()
     }
 
-    private fun detect(input: ShortArray, size: Int, sampleRate: Int): PitchEstimate? {
-        val n = min(size, 4096)
-        val samples = DoubleArray(n)
+    private fun detectPolyphonic(input: ShortArray, sampleRate: Int, timestamp: Long): List<PitchEstimate> {
+        val n = input.size
+        val real = DoubleArray(n)
+        val imaginary = DoubleArray(n)
         var mean = 0.0
-        for (i in 0 until n) mean += input[i]
+        for (sample in input) mean += sample
         mean /= n
-        var rms = 0.0
+        var energy = 0.0
         for (i in 0 until n) {
-            val window = 0.5 - 0.5 * cos(2.0 * PI * i / (n - 1))
-            samples[i] = (input[i] - mean) * window
-            rms += samples[i] * samples[i]
+            val value = input[i] - mean
+            energy += value * value
+            real[i] = value * (0.5 - 0.5 * cos(2.0 * PI * i / (n - 1)))
         }
-        if (sqrt(rms / n) < 90.0) return null
-        val minLag = max(2, sampleRate / 700)
-        val maxLag = min(n / 2, sampleRate / 70)
-        val diff = DoubleArray(maxLag + 1)
-        for (lag in minLag..maxLag) {
-            var sum = 0.0
-            var i = 0
-            while (i < n - lag) {
-                val d = samples[i] - samples[i + lag]
-                sum += d * d
-                i += 2
+        if (sqrt(energy / n) < 100.0) return emptyList()
+        fft(real, imaginary)
+
+        val magnitudes = DoubleArray(n / 2)
+        for (i in magnitudes.indices) magnitudes[i] = hypot(real[i], imaginary[i])
+        val candidates = mutableListOf<Pair<Int, Double>>()
+        for (midi in 40..84) {
+            val fundamental = 440.0 * 2.0.pow((midi - 69) / 12.0)
+            var score = 0.0
+            for (harmonic in 1..5) {
+                val bin = (fundamental * harmonic * n / sampleRate).roundToInt()
+                if (bin <= 1 || bin >= magnitudes.size - 1) continue
+                val peak = max(magnitudes[bin], max(magnitudes[bin - 1], magnitudes[bin + 1]))
+                score += peak / harmonic
             }
-            diff[lag] = sum
+            candidates.add(midi to score)
         }
-        var running = 0.0
-        val cmnd = DoubleArray(maxLag + 1)
-        for (lag in 1..maxLag) {
-            running += diff[lag]
-            cmnd[lag] = if (running > 0.0) diff[lag] * lag / running else 1.0
+        val maximum = candidates.maxOfOrNull { it.second } ?: return emptyList()
+        if (maximum <= 0.0) return emptyList()
+
+        val localPeaks = candidates.filter { (midi, score) ->
+            score >= maximum * 0.22 &&
+                score >= (candidates.firstOrNull { it.first == midi - 1 }?.second ?: 0.0) &&
+                score >= (candidates.firstOrNull { it.first == midi + 1 }?.second ?: 0.0)
+        }.sortedByDescending { it.second }
+
+        val selected = mutableListOf<Pair<Int, Double>>()
+        for ((midi, score) in localPeaks) {
+            val hz = 440.0 * 2.0.pow((midi - 69) / 12.0)
+            val isLikelyHarmonic = selected.any { (lowerMidi, _) ->
+                if (lowerMidi >= midi) false else {
+                    val lowerHz = 440.0 * 2.0.pow((lowerMidi - 69) / 12.0)
+                    val ratio = hz / lowerHz
+                    val nearest = ratio.roundToInt()
+                    nearest in 2..5 && abs(ratio - nearest) < 0.045
+                }
+            }
+            if (!isLikelyHarmonic && selected.size < 6) selected.add(midi to score)
         }
-        var chosen = -1
-        for (lag in minLag..maxLag) {
-            if (cmnd[lag] < 0.18) {
-                chosen = lag
-                while (chosen + 1 <= maxLag && cmnd[chosen + 1] < cmnd[chosen]) chosen++
-                break
+
+        return selected.map { (midi, score) ->
+            val hz = 440.0 * 2.0.pow((midi - 69) / 12.0)
+            PitchEstimate(hz, midi, (score / maximum).coerceIn(0.0, 1.0), timestamp)
+        }.sortedBy { it.midi }
+    }
+
+    private fun fft(real: DoubleArray, imaginary: DoubleArray) {
+        val n = real.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = real[i]; real[i] = real[j]; real[j] = tr
+                val ti = imaginary[i]; imaginary[i] = imaginary[j]; imaginary[j] = ti
             }
         }
-        if (chosen < 0) {
-            chosen = (minLag..maxLag).minByOrNull { cmnd[it] } ?: return null
-            if (cmnd[chosen] > 0.35) return null
+        var length = 2
+        while (length <= n) {
+            val angle = -2.0 * PI / length
+            val stepReal = cos(angle)
+            val stepImaginary = sin(angle)
+            var start = 0
+            while (start < n) {
+                var wr = 1.0
+                var wi = 0.0
+                for (offset in 0 until length / 2) {
+                    val even = start + offset
+                    val odd = even + length / 2
+                    val tr = wr * real[odd] - wi * imaginary[odd]
+                    val ti = wr * imaginary[odd] + wi * real[odd]
+                    real[odd] = real[even] - tr
+                    imaginary[odd] = imaginary[even] - ti
+                    real[even] += tr
+                    imaginary[even] += ti
+                    val nextWr = wr * stepReal - wi * stepImaginary
+                    wi = wr * stepImaginary + wi * stepReal
+                    wr = nextWr
+                }
+                start += length
+            }
+            length = length shl 1
         }
-        val l = cmnd[max(minLag, chosen - 1)]
-        val c = cmnd[chosen]
-        val r = cmnd[min(maxLag, chosen + 1)]
-        val denom = l - 2.0 * c + r
-        val shift = if (abs(denom) > 1e-9) 0.5 * (l - r) / denom else 0.0
-        val hz = sampleRate / (chosen + shift)
-        if (hz !in 65.0..700.0) return null
-        val confidence = (1.0 - c).coerceIn(0.0, 1.0)
-        if (confidence < 0.60) return null
-        return PitchEstimate(hz, midiFromHz(hz), confidence, System.nanoTime())
     }
 
     companion object {
