@@ -3,6 +3,8 @@ package com.capri.guitarrush
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.media.MediaPlayer
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -46,6 +48,17 @@ private fun GuitarApp() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val detector = remember { PitchDetector() }
+    var audioUri by remember { mutableStateOf<Uri?>(null) }
+    var audioName by remember { mutableStateOf<String?>(null) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            audioUri = uri
+            audioName = uri.lastPathSegment ?: "Аудиофайл"
+            status = "Аудио выбрано. Оно будет воспроизводиться во время упражнения."
+        }
+    }
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
     var playing by remember { mutableStateOf(false) }
     var elapsed by remember { mutableFloatStateOf(0f) }
@@ -58,16 +71,18 @@ private fun GuitarApp() {
     fun begin() {
         playing=true; elapsed=0f; score=0; combo=0; hits=0; judged=-1; pitch=null
         detector.start(scope)
+        mediaPlayer?.release()
+        mediaPlayer = audioUri?.let { runCatching { MediaPlayer.create(context, it)?.apply { start() } }.getOrNull() }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) begin() else status="Нужен доступ к микрофону"
     }
-    DisposableEffect(Unit) { onDispose { detector.stop() } }
+    DisposableEffect(Unit) { onDispose { detector.stop(); mediaPlayer?.release() } }
     LaunchedEffect(playing) {
         if (playing) {
             val start=System.nanoTime()
             while (isActive && playing) {
-                elapsed=(System.nanoTime()-start)/1_000_000_000f
+                elapsed=mediaPlayer?.let { if (it.isPlaying || it.currentPosition > 0) it.currentPosition / 1000f else (System.nanoTime()-start)/1_000_000_000f } ?: (System.nanoTime()-start)/1_000_000_000f
                 val beat=selected.notes.indices.firstOrNull { it != judged && abs(elapsed - (selected.notes[it].beat + 1f) * 60f / selected.bpm) <= 0.20f } ?: -1
                 if (beat>=0 && beat<selected.notes.size) {
                     judged=beat
@@ -80,8 +95,8 @@ private fun GuitarApp() {
                         status=if(heard==null) "Сыграй ноту ${expected.name}" else "Нужна ${expected.name} · услышано ${PitchDetector.noteName(heard.midi)}"
                     }
                 }
-                if (elapsed>(selected.notes.size+2)*60f/selected.bpm) {
-                    playing=false; detector.stop()
+                if (elapsed>(selected.notes.size+2)*60f/selected.bpm || (mediaPlayer != null && !mediaPlayer!!.isPlaying && mediaPlayer!!.currentPosition >= mediaPlayer!!.duration - 100)) {
+                    playing=false; detector.stop(); mediaPlayer?.release(); mediaPlayer=null
                     status="Готово · $hits из ${selected.notes.size} попаданий"
                 }
                 delay(24)
@@ -99,6 +114,7 @@ private fun GuitarApp() {
             }
             if (!playing) {
                 Text("Выбери тренировку", color=Color.White, fontSize=18.sp, fontWeight=FontWeight.Bold)
+                OutlinedButton(onClick={audioPicker.launch(arrayOf("audio/*"))}, modifier=Modifier.fillMaxWidth()) { Text(if (audioName == null) "ДОБАВИТЬ СВОЮ МУЗЫКУ" else "АУДИО: " + audioName) }
                 LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     items(SongCatalog.songs) { song ->
                         Card(onClick={selected=song; status="Выбрано: ${song.title}"}, colors=CardDefaults.cardColors(containerColor=if(selected.id==song.id) Color(0xFF20384A) else Panel), shape=RoundedCornerShape(18.dp)) {
@@ -136,7 +152,7 @@ private fun GuitarApp() {
                 }
                 Text(status, color=Color.White, fontSize=14.sp)
                 Spacer(Modifier.weight(1f))
-                OutlinedButton(onClick={playing=false; detector.stop(); status="Тренировка остановлена"}, modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ЗАВЕРШИТЬ") }
+                OutlinedButton(onClick={playing=false; detector.stop(); mediaPlayer?.stop(); mediaPlayer?.release(); mediaPlayer=null; status="Тренировка остановлена"}, modifier=Modifier.fillMaxWidth().height(52.dp)) { Text("ЗАВЕРШИТЬ") }
             }
         }
     }
