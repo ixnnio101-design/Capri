@@ -105,7 +105,7 @@ class PitchDetector {
         val magnitudes = DoubleArray(n / 2)
         for (i in magnitudes.indices) magnitudes[i] = hypot(real[i], imaginary[i])
         val candidates = mutableListOf<Pair<Int, Double>>()
-        for (midi in 40..84) {
+        for (midi in 40..83) {
             val fundamental = 440.0 * 2.0.pow((midi - 69) / 12.0)
             var score = 0.0
             for (harmonic in 1..5) {
@@ -123,7 +123,7 @@ class PitchDetector {
             score >= maximum * 0.22 &&
                 score >= (candidates.firstOrNull { it.first == midi - 1 }?.second ?: 0.0) &&
                 score >= (candidates.firstOrNull { it.first == midi + 1 }?.second ?: 0.0)
-        }.sortedByDescending { it.second }
+        }.sortedBy { it.first }
 
         val selected = mutableListOf<Pair<Int, Double>>()
         for ((midi, score) in localPeaks) {

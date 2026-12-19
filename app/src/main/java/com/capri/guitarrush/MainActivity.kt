@@ -52,6 +52,8 @@ private fun GuitarApp() {
     var audioName by remember { mutableStateOf<String?>(null) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
+    var importedSong by remember { mutableStateOf<PracticeSong?>(null) }
+    var latencyOffsetMs by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
     var elapsed by remember { mutableFloatStateOf(0f) }
     var pitch by remember { mutableStateOf<PitchEstimate?>(null) }
@@ -65,7 +67,8 @@ private fun GuitarApp() {
         if (uri != null) {
             runCatching {
                 val displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "MIDI-трек"
-                selected = MidiChartImporter.import(context, uri, displayName)
+                importedSong = MidiChartImporter.import(context, uri, displayName)
+                selected = importedSong!!
                 status = "Импортировано нот: " + selected.notes.size
             }.onFailure { status = it.message ?: "Не удалось открыть MIDI" }
         }
@@ -99,7 +102,7 @@ private fun GuitarApp() {
                 if (expected != null) {
                     val targetSeconds = (expected.beat + 1f) * 60f / selected.bpm
                     if (elapsed >= targetSeconds + 0.20f) {
-                        val targetNs = sessionStartNs + (targetSeconds * 1_000_000_000.0).toLong()
+                        val targetNs = sessionStartNs + (targetSeconds * 1_000_000_000.0).toLong() + latencyOffsetMs * 1_000_000L
                         val chord = selected.notes.drop(nextNote).takeWhile { abs(it.beat - expected.beat) < 0.001f }
                         val heard = detector.bestEstimates(targetNs - 200_000_000L, targetNs + 200_000_000L)
                         val matched = chord.all { target -> heard.any { abs(it.midi - target.midi) <= 1 && it.confidence >= 0.22 } }
@@ -142,8 +145,12 @@ private fun GuitarApp() {
                     OutlinedButton(onClick={audioPicker.launch(arrayOf("audio/*"))}, modifier=Modifier.weight(1f)) { Text("ВЫБРАТЬ АУДИО") }
                 }
                 if (audioName != null) Text("Аудио: " + audioName, color=Cyan, fontSize=11.sp)
+                Text("Калибровка микрофона: ${latencyOffsetMs} мс", color=Color(0xFFB7C2D4), fontSize=12.sp)
+                Slider(value=latencyOffsetMs.toFloat(), onValueChange={latencyOffsetMs=it.roundToInt()}, valueRange=-150f..300f, steps=44)
+                Text("Начни с 0 мс. Если ноты распознаются с опозданием, увеличь значение.", color=Color(0xFF7F90AA), fontSize=10.sp)
+                val availableSongs = SongCatalog.songs + listOfNotNull(importedSong)
                 LazyColumn(Modifier.weight(1f), verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    items(SongCatalog.songs) { song ->
+                    items(availableSongs) { song ->
                         Card(onClick={selected=song; status="Выбрано: ${song.title}"}, colors=CardDefaults.cardColors(containerColor=if(selected.id==song.id) Color(0xFF20384A) else Panel), shape=RoundedCornerShape(18.dp)) {
                             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment=Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
