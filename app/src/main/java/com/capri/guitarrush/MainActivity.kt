@@ -46,10 +46,11 @@ private fun GuitarApp() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val detector = remember { PitchDetector() }
+    val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
     var playing by remember { mutableStateOf(false) }
     var elapsed by remember { mutableFloatStateOf(0f) }
-    var pitch by remember { mutableStateOf<Double?>(null) }
+    var pitch by remember { mutableStateOf<PitchEstimate?>(null) }
     var score by remember { mutableIntStateOf(0) }
     var combo by remember { mutableIntStateOf(0) }
     var hits by remember { mutableIntStateOf(0) }
@@ -57,7 +58,7 @@ private fun GuitarApp() {
     var status by remember { mutableStateOf("Выбери тренировку и нажми «Старт»") }
     fun begin() {
         playing=true; elapsed=0f; score=0; combo=0; hits=0; judged=-1; pitch=null
-        detector.start(scope) { pitch=it }
+        detector.start(scope)
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) begin() else status="Нужен доступ к микрофону"
@@ -68,16 +69,16 @@ private fun GuitarApp() {
             val start=System.nanoTime()
             while (isActive && playing) {
                 elapsed=(System.nanoTime()-start)/1_000_000_000f
-                val beat=(elapsed*selected.bpm/60f-1f).roundToInt()
-                if (beat>=0 && beat!=judged && beat<selected.notes.size) {
+                val beat=selected.notes.indices.firstOrNull { it != judged && abs(elapsed - (selected.notes[it].beat + 1f) * 60f / selected.bpm) <= 0.20f } ?: -1
+                if (beat>=0 && beat<selected.notes.size) {
                     judged=beat
                     val expected=selected.notes[beat]
                     val heard=pitch
-                    if (heard!=null && abs(PitchDetector.midiFromHz(heard)-expected.midi)<=1) {
+                    if (heard!=null && abs(heard.midi-expected.midi)<=1 && heard.confidence >= 0.65) {
                         score+=100; combo++; hits++; status="Точно · ${expected.name}"
                     } else {
                         combo=0
-                        status=if(heard==null) "Сыграй ноту ${expected.name}" else "Нужна ${expected.name} · услышано ${PitchDetector.noteName(PitchDetector.midiFromHz(heard))}"
+                        status=if(heard==null) "Сыграй ноту ${expected.name}" else "Нужна ${expected.name} · услышано ${PitchDetector.noteName(heard.midi)}"
                     }
                 }
                 if (elapsed>(selected.notes.size+2)*60f/selected.bpm) {
@@ -130,8 +131,8 @@ private fun GuitarApp() {
                 Card(colors=CardDefaults.cardColors(containerColor=Panel), shape=RoundedCornerShape(18.dp)) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment=Alignment.CenterHorizontally) {
                         Text("МИКРОФОН СЛЫШИТ", color=Color(0xFF8F9DB4), fontSize=10.sp, letterSpacing=2.sp)
-                        Text(pitch?.let{PitchDetector.noteName(PitchDetector.midiFromHz(it))} ?: "—", color=Cyan, fontSize=34.sp, fontWeight=FontWeight.ExtraBold)
-                        Text(pitch?.let{"${it.roundToInt()} Гц"} ?: "Сыграй отдельную ноту", color=Color(0xFFB7C2D4), fontSize=12.sp)
+                        Text(pitch?.let{PitchDetector.noteName(it.midi)} ?: "—", color=Cyan, fontSize=34.sp, fontWeight=FontWeight.ExtraBold)
+                        Text(pitch?.let{"${it.frequency.roundToInt()} Гц"} ?: "Сыграй отдельную ноту", color=Color(0xFFB7C2D4), fontSize=12.sp)
                     }
                 }
                 Text(status, color=Color.White, fontSize=14.sp)
@@ -167,7 +168,7 @@ private fun GameTrack(song:PracticeSong,elapsed:Float) {
                 song.notes.forEach { note ->
                     val y=hitY-((note.beat-nowBeat+1f)*size.height*0.30f)
                     if(y in -20f..size.height+20f) {
-                        val lane=((note.midi-40)%6).coerceIn(0,5)
+                        val lane=6-note.stringNumber
                         val x=laneW*(lane+0.5f)
                         drawCircle(if(abs(note.beat-nowBeat)<0.18f) Cyan else Purple,13f,Offset(x,y))
                         drawCircle(Color.White.copy(alpha=0.8f),4f,Offset(x,y))
