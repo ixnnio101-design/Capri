@@ -26,7 +26,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -54,6 +57,7 @@ private fun GuitarApp() {
     var selected by remember { mutableStateOf(SongCatalog.songs.first()) }
     var importedSong by remember { mutableStateOf<PracticeSong?>(null) }
     var latencyOffsetMs by remember { mutableIntStateOf(0) }
+    var analyzingAudio by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var elapsed by remember { mutableFloatStateOf(0f) }
     var pitch by remember { mutableStateOf<PitchEstimate?>(null) }
@@ -144,7 +148,27 @@ private fun GuitarApp() {
                     OutlinedButton(onClick={midiPicker.launch(arrayOf("audio/midi", "audio/x-midi", "application/octet-stream", "*/*"))}, modifier=Modifier.weight(1f)) { Text("ИМПОРТ MIDI") }
                     OutlinedButton(onClick={audioPicker.launch(arrayOf("audio/*"))}, modifier=Modifier.weight(1f)) { Text("ВЫБРАТЬ АУДИО") }
                 }
-                if (audioName != null) Text("Аудио: " + audioName, color=Cyan, fontSize=11.sp)
+                if (audioName != null) {
+                    Text("Аудио: " + audioName, color=Cyan, fontSize=11.sp)
+                    OutlinedButton(onClick={
+                        val sourceUri = audioUri
+                        if (sourceUri != null && !analyzingAudio) scope.launch {
+                            analyzingAudio = true
+                            try {
+                                val chart = withContext(Dispatchers.IO) { AudioChartImporter.createChart(context, sourceUri, audioName ?: "Аудиотрек") }
+                                importedSong = chart
+                                selected = chart
+                                status = "Автодорожка создана: ${chart.notes.size} нот. Проверь точность на слух."
+                            } catch (error: Exception) {
+                                status = error.message ?: "Не удалось создать дорожку из аудио"
+                            } finally {
+                                analyzingAudio = false
+                            }
+                        }
+                    }, enabled=!analyzingAudio, modifier=Modifier.fillMaxWidth()) {
+                        Text(if (analyzingAudio) "АНАЛИЗИРУЮ АУДИО…" else "СОЗДАТЬ ЧЕРНОВУЮ ДОРОЖКУ ИЗ АУДИО")
+                    }
+                }
                 Text("Калибровка микрофона: ${latencyOffsetMs} мс", color=Color(0xFFB7C2D4), fontSize=12.sp)
                 Slider(value=latencyOffsetMs.toFloat(), onValueChange={latencyOffsetMs=it.roundToInt()}, valueRange=-150f..300f, steps=44)
                 Text("Начни с 0 мс. Если ноты распознаются с опозданием, увеличь значение.", color=Color(0xFF7F90AA), fontSize=10.sp)

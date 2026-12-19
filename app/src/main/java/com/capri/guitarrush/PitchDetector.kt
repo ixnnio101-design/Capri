@@ -71,6 +71,8 @@ class PitchDetector {
     }
 
     fun latestEstimate(): PitchEstimate? = latest.get()?.notes?.maxByOrNull { it.confidence }
+    fun analyzeFrameForChart(samples: ShortArray, sampleRate: Int): List<PitchEstimate> =
+        detectPolyphonic(samples, sampleRate, 0L)
     fun bestEstimates(fromNs: Long, toNs: Long): List<PitchEstimate> =
         history.asSequence()
             .filter { it.capturedAtNs in fromNs..toNs }
