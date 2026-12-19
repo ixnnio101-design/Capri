@@ -1,4 +1,0 @@
-# Example for a local CapriLab server only.
-server-ip=127.0.0.1
-server-port=25565
-white-list=true
